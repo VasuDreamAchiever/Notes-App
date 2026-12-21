@@ -1,0 +1,43 @@
+services:
+  frontend:
+    image: notes-frontend-dev
+    build:
+      context: ./frontend
+      target: build
+    command: ["npm", "run", "dev", "--", "--host", "0.0.0.0"]
+    ports:
+      - "${FRONTEND_PORT}:5173"
+    environment:
+      API_PROXY_TARGET: http://api-lb
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+
+  api-lb:
+    image: nginx:alpine
+    ports:
+      - "8081:80"
+    volumes:
+      - ./nginx-lb.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - noteapp-network
+    depends_on:
+      - backend
+
+  backend:
+    command: ["sh", "-c", "npm run db:init && npm run dev"]
+    environment:
+      NODE_ENV: development
+      EMPLOYEE_CACHE_READ_DELAY_MS: ${EMPLOYEE_CACHE_READ_DELAY_MS:-5000}
+
+    volumes:
+      - ./backend:/app
+      - /app/node_modules
+
+  outbox-worker:
+    command: ["sh", "-c", "npm run db:init && npm run worker"]
+    environment:
+      NODE_ENV: development
+    volumes:
+      - ./backend:/app
+      - /app/node_modules

@@ -1,0 +1,109 @@
+services:
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: notes-frontend
+    networks:
+      - noteapp-network
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: notes-backend
+    command: ["sh", "-c", "npm run db:init && npm start"]
+    networks:
+      - noteapp-network
+    environment:
+      PORT: 5000
+      DB_HOST: postgres
+      DB_NAME: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
+      DB_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+    env_file: ./backend/.env
+    secrets:
+      - db_password
+
+  outbox-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: notes-backend
+    command: ["sh", "-c", "npm run db:init && npm run worker"]
+    networks:
+      - noteapp-network
+    environment:
+      DB_HOST: postgres
+      DB_NAME: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
+      DB_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file: ./backend/.env
+    secrets:
+      - db_password
+
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    volumes:
+      - postgres-notes-data:/var/lib/postgresql/data
+    networks:
+      - noteapp-network
+    secrets:
+      - db_password
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  adminer:
+    image: adminer:5
+    profiles:
+      - debug
+    environment:
+      ADMINER_DEFAULT_SERVER: postgres
+    ports:
+      - "${ADMINER_PORT:-8080}:8080"
+    networks:
+      - noteapp-network
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  redis:
+    image: redis:8
+    container_name: notesapp-redis
+    networks:
+      - noteapp-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+volumes:
+  postgres-notes-data:
+
+networks:
+  noteapp-network:
+    driver: bridge
+
+secrets:
+  db_password:
+    file: ./secrets/db_password.txt
