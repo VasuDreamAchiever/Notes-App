@@ -12,11 +12,18 @@ const {
   invalidateEmployeeRedisKeys,
   publishEmployeeInvalidationStrict,
 } = require("../config/redis");
+const { closeEmployeeQueue } = require("../config/employeeQueue");
+const {
+  enqueueEmployeeCreatedJobs,
+  enqueueSubmittedEmployeeJobs,
+} = require("../services/employeeJobProducer");
 
 const workerId = `${os.hostname()}:${process.pid}:${randomUUID()}`;
 const BATCH_SIZE = 10;
 const POLL_INTERVAL_MS = 1000;
 const MAX_ATTEMPTS = 10;
+const LEASE_DURATION_MS = 30_000;
+const LEASE_RENEW_INTERVAL_MS = 10_000;
 let stopRequested = false;
 
 const sleep = (milliseconds) =>
@@ -49,11 +56,11 @@ async function claimPendingEvents() {
        SET status = 'processing',
            attempts = attempts + 1,
            locked_by = $1,
-           locked_until = NOW() + INTERVAL '30 seconds'
+           locked_until = NOW() + ($3::double precision * INTERVAL '1 millisecond')
        FROM claimed
        WHERE o.id = claimed.id
        RETURNING o.*`,
-      [workerId, BATCH_SIZE],
+      [workerId, BATCH_SIZE, LEASE_DURATION_MS],
     );
 
     await client.query("COMMIT");
@@ -99,6 +106,14 @@ function getEmployeeEventPayload(event) {
 }
 
 async function processEvent(event) {
+  if (event.event_type === "EMPLOYEE_JOB_SUBMITTED") {
+    const jobs = await enqueueSubmittedEmployeeJobs(event);
+    console.log(
+      `[Outbox worker ${workerId}] Enqueued ${jobs.length} submitted employee job(s) from event ${event.id}.`,
+    );
+    return;
+  }
+
   const payload = getEmployeeEventPayload(event);
   console.log(
     `[Outbox worker ${workerId}] Processing event ${event.id} (${event.event_type}) for employee ${payload.employeeId} version ${payload.version}.`,
@@ -122,6 +137,29 @@ async function processEvent(event) {
     },
     console.log,
   );
+  if (event.event_type === "EMPLOYEE_CREATED") {
+    let employee = payload;
+    if (typeof employee.email !== "string" || typeof employee.name !== "string") {
+      const { rows } = await pool.query(
+        "SELECT id, name, email FROM employees WHERE id = $1",
+        [payload.employeeId],
+      );
+      if (rows.length === 0) {
+        console.warn(
+          `[Outbox worker ${workerId}] Employee ${payload.employeeId} no longer exists; skipping jobs for legacy create event ${event.id}.`,
+        );
+        return;
+      }
+      employee = rows[0];
+    }
+    const jobs = await enqueueEmployeeCreatedJobs({
+      id: event.id,
+      payload: employee,
+    });
+    console.log(
+      `[Outbox worker ${workerId}] Enqueued ${jobs.length} employee jobs for employee ${payload.employeeId}.`,
+    );
+  }
 }
 
 async function markEventProcessed(event) {
@@ -172,11 +210,63 @@ async function scheduleRetry(event, error) {
 }
 
 async function processClaimedEvent(event) {
+  let leaseLost = false;
+  let renewLease = true;
+  let heartbeatTimer;
+  let heartbeatPromise;
+  const scheduleHeartbeat = () => {
+    heartbeatTimer = setTimeout(() => {
+      heartbeatPromise = pool
+        .query(
+          `UPDATE outbox_events
+           SET locked_until = NOW() + ($3::double precision * INTERVAL '1 millisecond')
+           WHERE id = $1
+             AND locked_by = $2
+             AND status = 'processing'`,
+          [event.id, workerId, LEASE_DURATION_MS],
+        )
+        .then(({ rowCount }) => {
+          if (rowCount !== 1) {
+            leaseLost = true;
+            console.error(
+              `[Outbox worker ${workerId}] Lost lease for event ${event.id}.`,
+            );
+          }
+        })
+        .catch((error) => {
+          leaseLost = true;
+          console.error(
+            `[Outbox worker ${workerId}] Could not renew lease for event ${event.id}:`,
+            error,
+          );
+        })
+        .finally(() => {
+          heartbeatPromise = null;
+          if (renewLease && !leaseLost) {
+            scheduleHeartbeat();
+          }
+        });
+    }, LEASE_RENEW_INTERVAL_MS);
+  };
+  scheduleHeartbeat();
+  const stopHeartbeat = async () => {
+    renewLease = false;
+    clearTimeout(heartbeatTimer);
+    if (heartbeatPromise) {
+      await heartbeatPromise;
+    }
+  };
+
   try {
     await processEvent(event);
+    await stopHeartbeat();
+    if (leaseLost) {
+      throw new Error(`Worker lost its lease for outbox event ${event.id}`);
+    }
     await markEventProcessed(event);
     console.log(`[Outbox worker ${workerId}] Event ${event.id} processed.`);
   } catch (error) {
+    await stopHeartbeat();
     console.error(
       `[Outbox worker ${workerId}] Event ${event.id} processing failed:`,
       error,
@@ -189,12 +279,25 @@ async function processClaimedEvent(event) {
         retryError,
       );
     }
+  } finally {
+    await stopHeartbeat();
   }
 }
 
 async function runWorker() {
   console.log(`[Outbox worker ${workerId}] Starting.`);
-  await connectRedis();
+  while (!stopRequested) {
+    try {
+      await connectRedis();
+      break;
+    } catch (error) {
+      console.error(
+        `[Outbox worker ${workerId}] Redis connection failed; retrying in ${POLL_INTERVAL_MS}ms:`,
+        error,
+      );
+      await sleep(POLL_INTERVAL_MS);
+    }
+  }
 
   while (!stopRequested) {
     let events;
@@ -228,6 +331,14 @@ runWorker()
     process.exitCode = 1;
   })
   .finally(async () => {
+    try {
+      await closeEmployeeQueue();
+    } catch (error) {
+      console.error(
+        `[Outbox worker ${workerId}] BullMQ shutdown failed:`,
+        error,
+      );
+    }
     try {
       await disconnectRedis();
     } catch (error) {

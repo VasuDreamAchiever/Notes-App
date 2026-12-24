@@ -1,13 +1,20 @@
 require("dotenv").config({ path: require("path").join(__dirname, ".env") });
 const express = require("express");
 const cors = require("cors");
-const { connectDB } = require("./config/db");
-const { connectRedis } = require("./config/redis");
 const os = require("os");
+const { connectDB, pool } = require("./config/db");
 const notesRoutes = require("./routes/notes");
 const employeeRoutes = require("./routes/employees");
+const employeeJobRoutes = require("./routes/employeeJobs");
+const { closeEmployeeQueue } = require("./config/employeeQueue");
+const {
+  startEmployeeQueueEvents,
+  closeEmployeeQueueEvents,
+} = require("./services/employeeQueueEvents");
+const { connectRedis, disconnectRedis } = require("./config/redis");
 const {
   startEmployeeInvalidationSubscriber,
+  closeEmployeeInvalidationSubscriber,
 } = require("./config/employeeLocalCache");
 
 const app = express();
@@ -28,6 +35,7 @@ app.use((req, res, next) => {
 // Routes
 app.use("/api/notes", notesRoutes);
 app.use("/api/employees", employeeRoutes);
+app.use("/api/employee-jobs", employeeJobRoutes);
 
 app.get("/api/instance", (req, res) => {
   res.json({ instanceId });
@@ -39,17 +47,60 @@ app.get("/", (req, res) => {
 });
 
 // Start the server only after the database is available.
+let httpServer;
 const startServer = async () => {
   await connectDB();
   await connectRedis();
   await startEmployeeInvalidationSubscriber();
+  await startEmployeeQueueEvents();
 
-  app.listen(PORT, () => {
+  httpServer = app.listen(PORT, () => {
     console.log(`[Instance: ${instanceId}] Server running on port ${PORT}`);
   });
 };
 
+let shuttingDown = false;
+async function shutdown(signal) {
+  if (shuttingDown) {
+    return;
+  }
+  shuttingDown = true;
+  console.log(`[Instance: ${instanceId}] Received ${signal}; shutting down.`);
+
+  const cleanup = async (label, operation) => {
+    try {
+      await operation();
+    } catch (error) {
+      console.error(`[Instance: ${instanceId}] ${label} shutdown failed:`, error);
+      process.exitCode = 1;
+    }
+  };
+  if (httpServer) {
+    await cleanup(
+      "HTTP server",
+      () =>
+        new Promise((resolve, reject) => {
+          httpServer.close((error) => (error ? reject(error) : resolve()));
+        }),
+    );
+  }
+  await cleanup("BullMQ events", closeEmployeeQueueEvents);
+  await cleanup("BullMQ queue", closeEmployeeQueue);
+  await cleanup(
+    "Employee invalidation subscriber",
+    closeEmployeeInvalidationSubscriber,
+  );
+  await cleanup("Redis", disconnectRedis);
+  await cleanup("PostgreSQL", () => pool.end());
+}
+
+process.once("SIGINT", () => shutdown("SIGINT"));
+process.once("SIGTERM", () => shutdown("SIGTERM"));
+
 startServer().catch((error) => {
   console.error("Error starting server:", error);
-  process.exit(1);
+  process.exitCode = 1;
+  shutdown("startup failure").catch((shutdownError) => {
+    console.error("Error during startup cleanup:", shutdownError);
+  });
 });

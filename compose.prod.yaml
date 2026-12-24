@@ -13,3 +13,6 @@ services:
 
   outbox-worker:
     restart: unless-stopped
+
+  employee-jobs-worker:
+    restart: unless-stopped

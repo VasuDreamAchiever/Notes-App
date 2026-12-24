@@ -132,6 +132,13 @@ async function startEmployeeInvalidationSubscriber() {
   subscriberStarted = true;
 }
 
+async function closeEmployeeInvalidationSubscriber() {
+  if (subscriber.isOpen) {
+    await subscriber.quit();
+  }
+  subscriberStarted = false;
+}
+
 async function publishEmployeeInvalidation(event, log = console.log) {
   try {
     await publishEmployeeInvalidationStrict(event, log);
@@ -148,5 +155,6 @@ module.exports = {
   deleteLocalEmployee,
   clearLocalEmployeeCache,
   startEmployeeInvalidationSubscriber,
+  closeEmployeeInvalidationSubscriber,
   publishEmployeeInvalidation,
 };

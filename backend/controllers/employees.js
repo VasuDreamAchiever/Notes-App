@@ -88,6 +88,9 @@ async function enqueueEmployeeOutboxEvent(
     version: employee.version,
     previousDepartment,
     department: employee.department,
+    ...(eventType === "EMPLOYEE_CREATED"
+      ? { name: employee.name, email: employee.email }
+      : {}),
   };
 
   await client.query(
