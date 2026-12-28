@@ -12,6 +12,12 @@ const {
   deleteLocalEmployee,
 } = require("../config/employeeLocalCache");
 const { getDashboardData } = require("../services/dashboardCache");
+const { enqueueEmployeeOutboxEvent } = require("../services/employeeOutbox");
+const {
+  assertOnboardingAdmission,
+  createOnboardingRequest,
+  isOnboardingPriority,
+} = require("../services/employeeOnboarding");
 
 const EMPLOYEE_FIELDS = `
   id,
@@ -75,34 +81,6 @@ function validateEmployeeInput(body, partial = false) {
   }
 
   return { values };
-}
-
-async function enqueueEmployeeOutboxEvent(
-  client,
-  eventType,
-  employee,
-  previousDepartment = null,
-) {
-  const payload = {
-    employeeId: employee.id,
-    version: employee.version,
-    previousDepartment,
-    department: employee.department,
-    ...(eventType === "EMPLOYEE_CREATED"
-      ? { name: employee.name, email: employee.email }
-      : {}),
-  };
-
-  await client.query(
-    `INSERT INTO outbox_events (
-       event_type,
-       aggregate_type,
-       aggregate_id,
-       payload
-     )
-     VALUES ($1, 'employee', $2, $3::jsonb)`,
-    [eventType, employee.id, JSON.stringify(payload)],
-  );
 }
 
 function departmentCacheKey(department) {
@@ -322,6 +300,12 @@ async function createEmployee(req, res) {
   if (validation.error) {
     return res.status(400).json({ message: validation.error });
   }
+  const onboardingPriority = req.body.onboardingPriority || "normal";
+  if (!isOnboardingPriority(onboardingPriority)) {
+    return res.status(400).json({
+      message: "onboardingPriority must be critical, normal, or bulk",
+    });
+  }
 
   const { name, email, department, jobTitle } = validation.values;
   const log = requestLogger(req);
@@ -331,6 +315,7 @@ async function createEmployee(req, res) {
     client = await pool.connect();
     await client.query("BEGIN");
     transactionStarted = true;
+    await assertOnboardingAdmission(client);
 
     log("[Database] Create employee started.");
     const { rows } = await client.query(
@@ -345,11 +330,19 @@ async function createEmployee(req, res) {
     log("[Database] Insert employee outbox event started.");
     await enqueueEmployeeOutboxEvent(client, "EMPLOYEE_CREATED", employee);
     log("[Database] Insert employee outbox event completed.");
+    const onboarding = await createOnboardingRequest(
+      client,
+      employee,
+      onboardingPriority,
+    );
 
     await client.query("COMMIT");
     transactionStarted = false;
     deleteLocalEmployee(employee.id);
-    res.status(201).json(employee);
+    res.status(201).json({
+      ...employee,
+      onboardingWorkflowId: onboarding.workflowId,
+    });
   } catch (error) {
     log(`[Database] Create employee transaction failed: ${error.message}`);
     if (client && transactionStarted) {
@@ -364,6 +357,9 @@ async function createEmployee(req, res) {
       return res
         .status(409)
         .json({ message: "An employee with this email already exists" });
+    }
+    if (error.statusCode === 429) {
+      return res.status(429).json({ message: error.message });
     }
     res.status(500).json({
       message: "Server error while creating employee",

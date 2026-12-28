@@ -17,6 +17,10 @@ const {
   enqueueEmployeeCreatedJobs,
   enqueueSubmittedEmployeeJobs,
 } = require("../services/employeeJobProducer");
+const {
+  enqueueEmployeeOnboardingFlow,
+  closeOnboardingFlowProducer,
+} = require("../services/onboardingFlowProducer");
 
 const workerId = `${os.hostname()}:${process.pid}:${randomUUID()}`;
 const BATCH_SIZE = 10;
@@ -113,6 +117,13 @@ async function processEvent(event) {
     );
     return;
   }
+  if (event.event_type === "ONBOARDING_REQUESTED") {
+    await enqueueEmployeeOnboardingFlow(event);
+    console.log(
+      `[Outbox worker ${workerId}] Submitted onboarding workflow from event ${event.id}.`,
+    );
+    return;
+  }
 
   const payload = getEmployeeEventPayload(event);
   console.log(
@@ -138,6 +149,16 @@ async function processEvent(event) {
     console.log,
   );
   if (event.event_type === "EMPLOYEE_CREATED") {
+    const { rows: workflows } = await pool.query(
+      `SELECT id
+       FROM employee_onboarding_workflows
+       WHERE employee_id = $1`,
+      [payload.employeeId],
+    );
+    if (workflows.length > 0) {
+      return;
+    }
+
     let employee = payload;
     if (typeof employee.email !== "string" || typeof employee.name !== "string") {
       const { rows } = await pool.query(
@@ -331,6 +352,14 @@ runWorker()
     process.exitCode = 1;
   })
   .finally(async () => {
+    try {
+      await closeOnboardingFlowProducer();
+    } catch (error) {
+      console.error(
+        `[Outbox worker ${workerId}] Onboarding flow producer shutdown failed:`,
+        error,
+      );
+    }
     try {
       await closeEmployeeQueue();
     } catch (error) {

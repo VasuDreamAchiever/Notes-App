@@ -1,3 +1,10 @@
+x-onboarding-dev-worker: &onboarding-dev-worker
+  environment:
+    NODE_ENV: development
+  volumes:
+    - ./backend:/app
+    - /app/node_modules
+
 services:
   frontend:
     image: notes-frontend-dev
@@ -48,3 +55,30 @@ services:
     volumes:
       - ./backend:/app
       - /app/node_modules
+
+  onboarding-orchestration-worker:
+    <<: *onboarding-dev-worker
+
+  onboarding-pdf-worker:
+    <<: *onboarding-dev-worker
+
+  onboarding-pdf-critical-worker:
+    <<: *onboarding-dev-worker
+
+  onboarding-email-worker:
+    <<: *onboarding-dev-worker
+
+  onboarding-email-critical-worker:
+    <<: *onboarding-dev-worker
+
+  onboarding-account-worker:
+    <<: *onboarding-dev-worker
+
+  onboarding-account-critical-worker:
+    <<: *onboarding-dev-worker
+
+  onboarding-manager-worker:
+    <<: *onboarding-dev-worker
+
+  onboarding-manager-critical-worker:
+    <<: *onboarding-dev-worker

@@ -16,3 +16,30 @@ services:
 
   employee-jobs-worker:
     restart: unless-stopped
+
+  onboarding-orchestration-worker:
+    restart: unless-stopped
+
+  onboarding-pdf-worker:
+    restart: unless-stopped
+
+  onboarding-pdf-critical-worker:
+    restart: unless-stopped
+
+  onboarding-email-worker:
+    restart: unless-stopped
+
+  onboarding-email-critical-worker:
+    restart: unless-stopped
+
+  onboarding-account-worker:
+    restart: unless-stopped
+
+  onboarding-account-critical-worker:
+    restart: unless-stopped
+
+  onboarding-manager-worker:
+    restart: unless-stopped
+
+  onboarding-manager-critical-worker:
+    restart: unless-stopped

@@ -10,6 +10,11 @@ const {
   getEmployeeQueueCounts,
   getFailedEmployeeJobs,
 } = require("../services/employeeJobMonitoring");
+const {
+  getOnboardingMetrics,
+  getOnboardingWorkflow,
+} = require("../services/onboardingMonitoring");
+const { retryOnboardingTask } = require("../services/onboardingRecovery");
 
 const supportedJobTypes = new Set(Object.values(EMPLOYEE_JOB_TYPES));
 
@@ -160,6 +165,61 @@ async function getFailedJobs(req, res) {
   }
 }
 
+async function getOnboardingStats(req, res) {
+  try {
+    return res.json(await getOnboardingMetrics());
+  } catch (error) {
+    return res.status(503).json({
+      message: "Unable to retrieve onboarding metrics",
+      error: error.message,
+    });
+  }
+}
+
+async function getOnboardingWorkflowById(req, res) {
+  if (
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      req.params.workflowId,
+    )
+  ) {
+    return res.status(400).json({ message: "Invalid onboarding workflow ID" });
+  }
+  try {
+    const workflow = await getOnboardingWorkflow(req.params.workflowId);
+    if (!workflow) {
+      return res.status(404).json({ message: "Onboarding workflow not found" });
+    }
+    return res.json(workflow);
+  } catch (error) {
+    return res.status(503).json({
+      message: "Unable to retrieve onboarding workflow",
+      error: error.message,
+    });
+  }
+}
+
+async function retryOnboardingWorkflowTask(req, res) {
+  if (
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      req.params.workflowId,
+    )
+  ) {
+    return res.status(400).json({ message: "Invalid onboarding workflow ID" });
+  }
+  try {
+    const result = await retryOnboardingTask(
+      req.params.workflowId,
+      req.params.taskType,
+    );
+    return res.status(202).json(result);
+  } catch (error) {
+    return res.status(error.statusCode || 503).json({
+      message: "Unable to retry onboarding task",
+      error: error.message,
+    });
+  }
+}
+
 module.exports = {
   submitJob,
   submitBulkJobs,
@@ -167,4 +227,7 @@ module.exports = {
   getJobState,
   getQueueStats,
   getFailedJobs,
+  getOnboardingStats,
+  getOnboardingWorkflowById,
+  retryOnboardingWorkflowTask,
 };

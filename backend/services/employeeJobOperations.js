@@ -2,7 +2,9 @@ const { randomUUID } = require("node:crypto");
 const { pool } = require("../config/db");
 
 const OPERATION_LEASE_MS = Number(
-  process.env.EMPLOYEE_JOB_LOCK_DURATION_MS || 60_000,
+  process.env.ONBOARDING_JOB_LOCK_DURATION_MS ||
+    process.env.EMPLOYEE_JOB_LOCK_DURATION_MS ||
+    60_000,
 );
 const OPERATION_POLL_MS = 250;
 
@@ -15,6 +17,18 @@ function wait(milliseconds) {
 }
 
 async function startEmployeeJobOperation(job) {
+  const employeeId = Number(job.data.employeeId);
+  const jobType = job.data.type || job.data.taskType;
+  if (
+    !Number.isSafeInteger(employeeId) ||
+    employeeId < 1 ||
+    typeof jobType !== "string" ||
+    !jobType
+  ) {
+    throw new Error(
+      `Employee job ${job.id} is missing a valid employeeId or job type`,
+    );
+  }
   const claimToken = randomUUID();
   for (;;) {
     const { rows: claimed } = await pool.query(
@@ -48,8 +62,8 @@ async function startEmployeeJobOperation(job) {
        RETURNING *`,
       [
         String(job.id),
-        Number(job.data.employeeId),
-        job.data.type,
+        employeeId,
+        jobType,
         JSON.stringify(job.data),
         claimToken,
         OPERATION_LEASE_MS,
@@ -80,11 +94,18 @@ async function startEmployeeJobOperation(job) {
   }
 }
 
-async function completeEmployeeJobOperation(jobId, claimToken, result) {
+async function completeEmployeeJobOperation(
+  jobId,
+  claimToken,
+  result,
+  { durationMs } = {},
+) {
   const { rowCount } = await pool.query(
     `UPDATE employee_job_operations
      SET status = 'completed',
          result = $3::jsonb,
+         duration_ms = $4,
+         failure_class = NULL,
          locked_by = NULL,
          locked_until = NULL,
          last_error = NULL,
@@ -93,7 +114,7 @@ async function completeEmployeeJobOperation(jobId, claimToken, result) {
      WHERE job_id = $1
        AND locked_by = $2
        AND status = 'processing'`,
-    [String(jobId), claimToken, JSON.stringify(result)],
+    [String(jobId), claimToken, JSON.stringify(result), durationMs ?? null],
   );
   if (rowCount !== 1) {
     throw new Error(`Worker no longer owns employee job operation ${jobId}`);
@@ -118,19 +139,30 @@ async function releaseEmployeeJobOperation(jobId, claimToken, error) {
   }
 }
 
-async function failEmployeeJobOperation(jobId, claimToken, error) {
+async function failEmployeeJobOperation(
+  jobId,
+  claimToken,
+  error,
+  failureClass = "exhausted",
+) {
   const { rowCount } = await pool.query(
     `UPDATE employee_job_operations
      SET status = 'failed',
          locked_by = NULL,
          locked_until = NULL,
          last_error = $3,
+         failure_class = $4,
          failed_at = NOW(),
          updated_at = NOW()
      WHERE job_id = $1
        AND locked_by = $2
        AND status = 'processing'`,
-    [String(jobId), claimToken, String(error.message || error)],
+    [
+      String(jobId),
+      claimToken,
+      String(error.message || error),
+      failureClass,
+    ],
   );
   if (rowCount !== 1) {
     throw new Error(`Worker no longer owns employee job operation ${jobId}`);
@@ -138,6 +170,33 @@ async function failEmployeeJobOperation(jobId, claimToken, error) {
 }
 
 async function recordTerminalEmployeeJobFailure(job, error) {
+  const employeeId = Number(job.data.employeeId);
+  const jobType = job.data.type || job.data.taskType;
+  if (
+    !Number.isSafeInteger(employeeId) ||
+    employeeId < 1 ||
+    typeof jobType !== "string" ||
+    !jobType
+  ) {
+    const { rowCount } = await pool.query(
+      `UPDATE employee_job_operations
+       SET status = 'failed',
+           locked_by = NULL,
+           locked_until = NULL,
+           failure_class = COALESCE(failure_class, 'exhausted'),
+           last_error = $2,
+           failed_at = NOW(),
+           updated_at = NOW()
+       WHERE job_id = $1
+         AND status <> 'completed'`,
+      [String(job.id), String(error.message || error)],
+    );
+    if (rowCount === 0) {
+      throw new Error(`Could not persist terminal job failure ${job.id}`);
+    }
+    return rowCount;
+  }
+
   const { rowCount } = await pool.query(
     `INSERT INTO employee_job_operations (
        job_id,
@@ -157,13 +216,14 @@ async function recordTerminalEmployeeJobFailure(job, error) {
          locked_until = NULL,
          attempts = GREATEST(employee_job_operations.attempts, EXCLUDED.attempts),
          last_error = EXCLUDED.last_error,
+         failure_class = COALESCE(employee_job_operations.failure_class, 'exhausted'),
          failed_at = NOW(),
          updated_at = NOW()
      WHERE employee_job_operations.status <> 'completed'`,
     [
       String(job.id),
       Number(job.data.employeeId),
-      job.data.type,
+      jobType,
       JSON.stringify(job.data),
       Number(job.attemptsMade || 0),
       String(error.message || error),
@@ -197,6 +257,7 @@ async function prepareEmployeeJobOperationRetry(jobId) {
          locked_by = NULL,
          locked_until = NULL,
          last_error = NULL,
+         failure_class = NULL,
          failed_at = NULL,
          updated_at = NOW()
      WHERE job_id = $1

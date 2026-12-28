@@ -11,7 +11,10 @@
     "worker": "node workers/outboxWorker.js",
     "employee-jobs:worker": "node workers/employeeJobsWorker.js",
     "employee-jobs:retry": "node scripts/retry-employee-job.js",
-    "outbox:retry": "node scripts/retry-outbox-event.js"
+    "outbox:retry": "node scripts/retry-outbox-event.js",
+    "onboarding:worker": "node workers/onboardingWorker.js",
+    "onboarding:import": "node scripts/import-onboarding-employees.js",
+    "onboarding:retry": "node scripts/retry-onboarding-task.js"
   },
   "dependencies": {
     "bullmq": "^6.9.0",

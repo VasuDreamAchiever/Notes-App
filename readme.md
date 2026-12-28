@@ -13,6 +13,11 @@ For a code-by-code explanation of the call flow, payloads, hashing, PostgreSQL
 checks, locks, retries, and shutdown behavior, see
 [bullmq-workflow-guide.md](./bullmq-workflow-guide.md).
 
+The employee onboarding workflow, separate critical/standard worker lanes,
+scheduled reminder, synthetic bulk importer, monitoring, and worker
+experiments are described in
+[employee-onboarding-workload-guide.md](./employee-onboarding-workload-guide.md).
+
 The Express API, PostgreSQL database, and existing Redis cache remain unchanged in responsibility. Employee creation commits its existing PostgreSQL outbox event; the outbox worker publishes cache invalidations and enqueues two idempotent BullMQ jobs from that event. Direct job submissions also first commit a PostgreSQL outbox event, so an unavailable Redis queue does not lose an accepted request. A separate BullMQ worker process simulates PDF generation and welcome email delivery. Both the existing Redis clients and BullMQ use `REDIS_URL`; BullMQ uses its own ioredis connection because it requires Redis connections configured for blocking jobs. No PDF or email service is integrated.
 
 The worker records each job in `employee_job_operations`, using the BullMQ job ID as its unique operation key. It atomically claims that row under a database lease, stores the result, and keeps terminal failures for inspection/retry. Each provider adapter receives a stable `idempotencyKey` equal to the job ID and an abort signal. **The adapters are mocks:** they do not call a real provider, and their deterministic mock request ID is not a real provider-side deduplication guarantee. When integrating a provider, send this key through the provider's idempotency mechanism (if supported); otherwise a provider success followed by a worker crash cannot be made exactly-once by PostgreSQL and BullMQ alone.

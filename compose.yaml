@@ -1,3 +1,64 @@
+x-onboarding-worker-environment: &onboarding-worker-environment
+  DB_HOST: postgres
+  DB_NAME: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
+  DB_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+  DB_PASSWORD_FILE: /run/secrets/db_password
+  REDIS_URL: redis://redis:6379
+  ONBOARDING_MANAGER_EMAIL: ${ONBOARDING_MANAGER_EMAIL:-manager@example.test}
+  ONBOARDING_TIME_ZONE: ${ONBOARDING_TIME_ZONE:-Asia/Kolkata}
+  ONBOARDING_MAX_ACTIVE_WORKFLOWS: ${ONBOARDING_MAX_ACTIVE_WORKFLOWS:-1000}
+  ONBOARDING_IMPORT_CHUNK_SIZE: ${ONBOARDING_IMPORT_CHUNK_SIZE:-50}
+  ONBOARDING_TASK_TIMEOUT_MS: ${ONBOARDING_TASK_TIMEOUT_MS:-20000}
+  ONBOARDING_JOB_LOCK_DURATION_MS: ${ONBOARDING_JOB_LOCK_DURATION_MS:-60000}
+  PDF_GENERATION_DELAY_MS: ${PDF_GENERATION_DELAY_MS:-2500}
+  WELCOME_EMAIL_DELAY_MS: ${WELCOME_EMAIL_DELAY_MS:-1500}
+  ACCOUNT_CREATION_DELAY_MS: ${ACCOUNT_CREATION_DELAY_MS:-1000}
+  MANAGER_NOTIFICATION_DELAY_MS: ${MANAGER_NOTIFICATION_DELAY_MS:-750}
+  ONBOARDING_REMINDER_DELAY_MS: ${ONBOARDING_REMINDER_DELAY_MS:-500}
+  EMPLOYEE_JOB_MAX_STALLED_COUNT: ${EMPLOYEE_JOB_MAX_STALLED_COUNT:-2}
+  ONBOARDING_PDF_WORKER_CONCURRENCY: ${ONBOARDING_PDF_WORKER_CONCURRENCY:-2}
+  ONBOARDING_EMAIL_WORKER_CONCURRENCY: ${ONBOARDING_EMAIL_WORKER_CONCURRENCY:-5}
+  ONBOARDING_ACCOUNT_WORKER_CONCURRENCY: ${ONBOARDING_ACCOUNT_WORKER_CONCURRENCY:-3}
+  ONBOARDING_MANAGER_WORKER_CONCURRENCY: ${ONBOARDING_MANAGER_WORKER_CONCURRENCY:-2}
+  ONBOARDING_ORCHESTRATION_WORKER_CONCURRENCY: ${ONBOARDING_ORCHESTRATION_WORKER_CONCURRENCY:-2}
+  ONBOARDING_PDF_RATE_LIMIT_MAX: ${ONBOARDING_PDF_RATE_LIMIT_MAX:-4}
+  ONBOARDING_EMAIL_RATE_LIMIT_MAX: ${ONBOARDING_EMAIL_RATE_LIMIT_MAX:-5}
+  ONBOARDING_ACCOUNT_RATE_LIMIT_MAX: ${ONBOARDING_ACCOUNT_RATE_LIMIT_MAX:-3}
+  ONBOARDING_MANAGER_RATE_LIMIT_MAX: ${ONBOARDING_MANAGER_RATE_LIMIT_MAX:-2}
+  ONBOARDING_ORCHESTRATION_RATE_LIMIT_MAX: ${ONBOARDING_ORCHESTRATION_RATE_LIMIT_MAX:-10}
+  ONBOARDING_RATE_LIMIT_DURATION_MS: ${ONBOARDING_RATE_LIMIT_DURATION_MS:-1000}
+  ONBOARDING_PDF_STANDARD_GLOBAL_CONCURRENCY: ${ONBOARDING_PDF_STANDARD_GLOBAL_CONCURRENCY:-10}
+  ONBOARDING_PDF_CRITICAL_GLOBAL_CONCURRENCY: ${ONBOARDING_PDF_CRITICAL_GLOBAL_CONCURRENCY:-4}
+  ONBOARDING_EMAIL_STANDARD_GLOBAL_CONCURRENCY: ${ONBOARDING_EMAIL_STANDARD_GLOBAL_CONCURRENCY:-10}
+  ONBOARDING_EMAIL_CRITICAL_GLOBAL_CONCURRENCY: ${ONBOARDING_EMAIL_CRITICAL_GLOBAL_CONCURRENCY:-4}
+  ONBOARDING_ACCOUNT_STANDARD_GLOBAL_CONCURRENCY: ${ONBOARDING_ACCOUNT_STANDARD_GLOBAL_CONCURRENCY:-10}
+  ONBOARDING_ACCOUNT_CRITICAL_GLOBAL_CONCURRENCY: ${ONBOARDING_ACCOUNT_CRITICAL_GLOBAL_CONCURRENCY:-4}
+  ONBOARDING_MANAGER_STANDARD_GLOBAL_CONCURRENCY: ${ONBOARDING_MANAGER_STANDARD_GLOBAL_CONCURRENCY:-10}
+  ONBOARDING_MANAGER_CRITICAL_GLOBAL_CONCURRENCY: ${ONBOARDING_MANAGER_CRITICAL_GLOBAL_CONCURRENCY:-4}
+  ONBOARDING_ORCHESTRATION_STANDARD_GLOBAL_CONCURRENCY: ${ONBOARDING_ORCHESTRATION_STANDARD_GLOBAL_CONCURRENCY:-10}
+  ONBOARDING_PDF_FAILURE_MODE: ${ONBOARDING_PDF_FAILURE_MODE:-none}
+  ONBOARDING_WELCOME_EMAIL_FAILURE_MODE: ${ONBOARDING_WELCOME_EMAIL_FAILURE_MODE:-none}
+  ONBOARDING_ACCOUNT_FAILURE_MODE: ${ONBOARDING_ACCOUNT_FAILURE_MODE:-none}
+  ONBOARDING_MANAGER_NOTIFICATION_FAILURE_MODE: ${ONBOARDING_MANAGER_NOTIFICATION_FAILURE_MODE:-none}
+  ONBOARDING_REMINDER_FAILURE_MODE: ${ONBOARDING_REMINDER_FAILURE_MODE:-none}
+
+x-onboarding-worker-common: &onboarding-worker-common
+  build:
+    context: ./backend
+    dockerfile: Dockerfile
+  image: notes-backend
+  command: ["sh", "-c", "npm run db:init && npm run onboarding:worker"]
+  networks:
+    - noteapp-network
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  env_file: ./backend/.env
+  secrets:
+    - db_password
+
 services:
   frontend:
     build:
@@ -16,12 +77,8 @@ services:
     networks:
       - noteapp-network
     environment:
+      <<: *onboarding-worker-environment
       PORT: 5000
-      DB_HOST: postgres
-      DB_NAME: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
-      DB_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
-      DB_PASSWORD_FILE: /run/secrets/db_password
-      REDIS_URL: redis://redis:6379
     depends_on:
       postgres:
         condition: service_healthy
@@ -88,6 +145,68 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+
+  onboarding-orchestration-worker:
+    <<: *onboarding-worker-common
+    environment:
+      <<: *onboarding-worker-environment
+      ONBOARDING_WORKER_TYPE: orchestration
+
+  onboarding-pdf-worker:
+    <<: *onboarding-worker-common
+    environment:
+      <<: *onboarding-worker-environment
+      ONBOARDING_WORKER_TYPE: employee-pdf
+      ONBOARDING_WORKER_LANE: standard
+
+  onboarding-pdf-critical-worker:
+    <<: *onboarding-worker-common
+    environment:
+      <<: *onboarding-worker-environment
+      ONBOARDING_WORKER_TYPE: employee-pdf
+      ONBOARDING_WORKER_LANE: critical
+
+  onboarding-email-worker:
+    <<: *onboarding-worker-common
+    environment:
+      <<: *onboarding-worker-environment
+      ONBOARDING_WORKER_TYPE: welcome-email
+      ONBOARDING_WORKER_LANE: standard
+
+  onboarding-email-critical-worker:
+    <<: *onboarding-worker-common
+    environment:
+      <<: *onboarding-worker-environment
+      ONBOARDING_WORKER_TYPE: welcome-email
+      ONBOARDING_WORKER_LANE: critical
+
+  onboarding-account-worker:
+    <<: *onboarding-worker-common
+    environment:
+      <<: *onboarding-worker-environment
+      ONBOARDING_WORKER_TYPE: employee-account
+      ONBOARDING_WORKER_LANE: standard
+
+  onboarding-account-critical-worker:
+    <<: *onboarding-worker-common
+    environment:
+      <<: *onboarding-worker-environment
+      ONBOARDING_WORKER_TYPE: employee-account
+      ONBOARDING_WORKER_LANE: critical
+
+  onboarding-manager-worker:
+    <<: *onboarding-worker-common
+    environment:
+      <<: *onboarding-worker-environment
+      ONBOARDING_WORKER_TYPE: manager-notification
+      ONBOARDING_WORKER_LANE: standard
+
+  onboarding-manager-critical-worker:
+    <<: *onboarding-worker-common
+    environment:
+      <<: *onboarding-worker-environment
+      ONBOARDING_WORKER_TYPE: manager-notification
+      ONBOARDING_WORKER_LANE: critical
 
   postgres:
     image: postgres:17

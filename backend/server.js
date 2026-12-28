@@ -7,6 +7,7 @@ const notesRoutes = require("./routes/notes");
 const employeeRoutes = require("./routes/employees");
 const employeeJobRoutes = require("./routes/employeeJobs");
 const { closeEmployeeQueue } = require("./config/employeeQueue");
+const { closeOnboardingQueues } = require("./config/onboardingQueues");
 const {
   startEmployeeQueueEvents,
   closeEmployeeQueueEvents,
@@ -48,15 +49,45 @@ app.get("/", (req, res) => {
 
 // Start the server only after the database is available.
 let httpServer;
-const startServer = async () => {
-  await connectDB();
+let redisRetryTimer;
+let redisInitializationPromise;
+let redisFeaturesReady = false;
+
+async function initializeRedisFeatures() {
   await connectRedis();
   await startEmployeeInvalidationSubscriber();
   await startEmployeeQueueEvents();
+  redisFeaturesReady = true;
+  if (redisRetryTimer) {
+    clearInterval(redisRetryTimer);
+    redisRetryTimer = undefined;
+  }
+  console.log(`[Instance: ${instanceId}] Redis-backed features are ready.`);
+}
 
+function retryRedisInitialization() {
+  if (redisFeaturesReady || redisInitializationPromise) {
+    return;
+  }
+  redisInitializationPromise = initializeRedisFeatures()
+    .catch((error) => {
+      console.error(
+        `[Instance: ${instanceId}] Redis-backed features unavailable; PostgreSQL APIs remain online:`,
+        error,
+      );
+    })
+    .finally(() => {
+      redisInitializationPromise = undefined;
+    });
+}
+
+const startServer = async () => {
+  await connectDB();
   httpServer = app.listen(PORT, () => {
     console.log(`[Instance: ${instanceId}] Server running on port ${PORT}`);
   });
+  redisRetryTimer = setInterval(retryRedisInitialization, 5000);
+  retryRedisInitialization();
 };
 
 let shuttingDown = false;
@@ -66,6 +97,7 @@ async function shutdown(signal) {
   }
   shuttingDown = true;
   console.log(`[Instance: ${instanceId}] Received ${signal}; shutting down.`);
+  clearInterval(redisRetryTimer);
 
   const cleanup = async (label, operation) => {
     try {
@@ -86,6 +118,7 @@ async function shutdown(signal) {
   }
   await cleanup("BullMQ events", closeEmployeeQueueEvents);
   await cleanup("BullMQ queue", closeEmployeeQueue);
+  await cleanup("Onboarding queues", closeOnboardingQueues);
   await cleanup(
     "Employee invalidation subscriber",
     closeEmployeeInvalidationSubscriber,
